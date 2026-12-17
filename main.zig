@@ -25,11 +25,11 @@ const HTTPRequest = struct {
     }
 
     pub fn addHeader(self: *HTTPRequest, gpa: Allocator, header: Header) !void {
-        try self.headers.append(gpa, header);
         errdefer {
             gpa.free(header.name);
             gpa.free(header.value);
         }
+        try self.headers.append(gpa, header);
     }
 
     pub fn deinit(self: *HTTPRequest, gpa: Allocator) void {
@@ -43,6 +43,55 @@ const HTTPRequest = struct {
         }
 
         self.headers.deinit(gpa);
+    }
+};
+
+const HTTPResponse = struct {
+    status: []const u8,
+    body: []const u8,
+    allow: ?[]const u8 = null,
+
+    pub fn fromRequest(request: HTTPRequest) HTTPResponse {
+        var status: []const u8 = undefined;
+        var body: []const u8 = undefined;
+        var allow: ?[]const u8 = null;
+
+        if (!memory.eql(u8, request.method, "GET")) {
+            status = "405 Method Not Allowed";
+            body = "Method Not Allowed";
+            allow = "GET";
+        } else if (memory.eql(u8, request.path, "/")) {
+            status = "200 OK";
+            body = "Hello World!";
+        } else if (memory.eql(u8, request.path, "/about")) {
+            status = "200 OK";
+            body = "Welcome to About";
+        } else if (memory.eql(u8, request.path, "/contact")) {
+            status = "200 OK";
+            body = "Contact Us!";
+        } else {
+            status = "404 Not Found";
+            body = "404 Not Found";
+        }
+
+        return .{
+            .body = body,
+            .status = status,
+            .allow = allow,
+        };
+    }
+
+    pub fn write(self: HTTPResponse, tcp_writer: *Io.Writer) !void {
+        try tcp_writer.print("HTTP/1.1 {s}\r\n", .{self.status});
+        try tcp_writer.writeAll("Content-Type: text/plain\r\n");
+        try tcp_writer.print("Content-Length: {}\r\n", .{self.body.len});
+        if (self.allow) |allow| {
+            try tcp_writer.print("Allow: {s}\r\n", .{allow});
+        }
+        try tcp_writer.writeAll("\r\n");
+        try tcp_writer.writeAll(self.body);
+
+        try tcp_writer.flush();
     }
 };
 
@@ -121,12 +170,12 @@ pub fn main(init: std.process.Init) !void {
     try stdout.writeAll("Client Connected!\n");
     try stdout.flush();
 
-    var tcp_reader_buffer: [8192]u8 = undefined;
-    var tcp_data_reader = tcp_connection.reader(io, &tcp_reader_buffer);
-    const tcp_reader = &tcp_data_reader.interface;
+    var tcp_reader_buffer: [2048]u8 = undefined;
+    var tcp_reader_state = tcp_connection.reader(io, &tcp_reader_buffer);
+    const tcp_reader = &tcp_reader_state.interface;
 
-    const first_line = try tcp_reader.takeDelimiterInclusive('\n');
-    const request_line = memory.trim(u8, first_line, &std.ascii.whitespace);
+    const request_line_data = try tcp_reader.takeDelimiterInclusive('\n');
+    const request_line = memory.trim(u8, request_line_data, &std.ascii.whitespace);
 
     var http_request = try parseHTTPRequestLine(gpa, request_line);
     defer http_request.deinit(gpa);
@@ -148,4 +197,11 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try stdout.flush();
+
+    var tcp_writer_buffer: [2048]u8 = undefined;
+    var tcp_writer_state = tcp_connection.writer(io, &tcp_writer_buffer);
+    const tcp_writer = &tcp_writer_state.interface;
+
+    var http_response: HTTPResponse = .fromRequest(http_request);
+    try http_response.write(tcp_writer);
 }
