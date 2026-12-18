@@ -32,6 +32,14 @@ const HTTPRequest = struct {
         try self.headers.append(gpa, header);
     }
 
+    pub fn getHeader(self: *const HTTPRequest, name: []const u8) ?[]const u8 {
+        for (self.headers.items) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, name)) return header.value;
+        }
+
+        return null;
+    }
+
     pub fn deinit(self: *HTTPRequest, gpa: Allocator) void {
         gpa.free(self.method);
         gpa.free(self.path);
@@ -180,9 +188,9 @@ pub fn main(init: std.process.Init) !void {
     var http_request = try parseHTTPRequestLine(gpa, request_line);
     defer http_request.deinit(gpa);
 
-    try stdout.print("Method: {s}\n", .{http_request.method});
-    try stdout.print("Path: {s}\n", .{http_request.path});
-    try stdout.print("Version: {s}\n", .{http_request.version});
+    // try stdout.print("Method: {s}\n", .{http_request.method});
+    // try stdout.print("Path: {s}\n", .{http_request.path});
+    // try stdout.print("Version: {s}\n", .{http_request.version});
 
     while (true) {
         const data = try tcp_reader.takeDelimiterInclusive('\n');
@@ -192,9 +200,28 @@ pub fn main(init: std.process.Init) !void {
         try http_request.addHeader(gpa, parsed_header);
     }
 
-    for (http_request.headers.items) |header| {
-        try stdout.print("{s}: {s}\n", .{ header.name, header.value });
+    if (http_request.getHeader("content-length")) |header_value| {
+        const content_length = try std.fmt.parseInt(u64, header_value, 10);
+
+        const content_buffer_capacity = 1024;
+        if (content_length > content_buffer_capacity) return error.ContentExceedsCapacity;
+
+        const body_length: usize = @intCast(content_length);
+
+        var content_buffer: [content_buffer_capacity]u8 = undefined;
+        try tcp_reader.readSliceAll(content_buffer[0..body_length]);
+
+        try stdout.print(
+            "Content: {s}\n",
+            .{content_buffer[0..body_length]},
+        );
+    } else {
+        try stdout.print("Request Body Length Not Provided!\n", .{});
     }
+
+    // for (http_request.headers.items) |header| {
+    //     try stdout.print("{s}: {s}\n", .{ header.name, header.value });
+    // }
 
     try stdout.flush();
 
