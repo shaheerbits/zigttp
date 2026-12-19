@@ -14,6 +14,7 @@ const HTTPRequest = struct {
     path: []const u8,
     version: []const u8,
     headers: ArrayList(Header),
+    body: []const u8,
 
     pub fn init(method: []const u8, path: []const u8, version: []const u8) HTTPRequest {
         return .{
@@ -21,7 +22,12 @@ const HTTPRequest = struct {
             .path = path,
             .version = version,
             .headers = .empty,
+            .body = &.{},
         };
+    }
+
+    pub fn setBody(self: *HTTPRequest, gpa: Allocator, body: []const u8) !void {
+        self.body = try gpa.dupe(u8, body);
     }
 
     pub fn addHeader(self: *HTTPRequest, gpa: Allocator, header: Header) !void {
@@ -44,6 +50,7 @@ const HTTPRequest = struct {
         gpa.free(self.method);
         gpa.free(self.path);
         gpa.free(self.version);
+        gpa.free(self.body);
 
         for (self.headers.items) |header| {
             gpa.free(header.name);
@@ -64,7 +71,10 @@ const HTTPResponse = struct {
         var body: []const u8 = undefined;
         var allow: ?[]const u8 = null;
 
-        if (!memory.eql(u8, request.method, "GET")) {
+        if (memory.eql(u8, request.method, "POST") and memory.eql(u8, request.path, "/echo")) {
+            status = "200 OK";
+            body = request.body;
+        } else if (!memory.eql(u8, request.method, "GET")) {
             status = "405 Method Not Allowed";
             body = "Method Not Allowed";
             allow = "GET";
@@ -211,17 +221,10 @@ pub fn main(init: std.process.Init) !void {
         var content_buffer: [content_buffer_capacity]u8 = undefined;
         try tcp_reader.readSliceAll(content_buffer[0..body_length]);
 
-        try stdout.print(
-            "Content: {s}\n",
-            .{content_buffer[0..body_length]},
-        );
+        try http_request.setBody(gpa, content_buffer[0..body_length]);
     } else {
         try stdout.print("Request Body Length Not Provided!\n", .{});
     }
-
-    // for (http_request.headers.items) |header| {
-    //     try stdout.print("{s}: {s}\n", .{ header.name, header.value });
-    // }
 
     try stdout.flush();
 
